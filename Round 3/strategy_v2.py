@@ -1,0 +1,416 @@
+from typing import Dict, List, Tuple
+from datamodel import OrderDepth, TradingState, Order, Trade
+import numpy as np
+import random
+import jsonpickle
+
+
+def get_vwap(order_depth: OrderDepth):
+    total_volume_sell = 0
+    price_sum_sell = 0
+    total_volume_buy = 0
+    price_sum_buy = 0
+    items = 0
+
+    # Buy orders is the bid
+    for price, volume in sorted(order_depth.buy_orders.items(), key=lambda x: -x[0]):
+        if items == 3:
+            break
+        items += 1
+        price_sum_buy += price * volume
+        total_volume_buy += volume
+    items = 0
+
+    # Sell orders is the ask
+    for price, volume in sorted(order_depth.sell_orders.items(), key=lambda x: x[0]):
+        if items == 3:
+            break
+        items += 1
+        price_sum_sell += price * volume
+        total_volume_sell += volume
+
+    sell_vwap = price_sum_sell / total_volume_sell if total_volume_sell < 0 else 0
+    bid_vwap = price_sum_buy / total_volume_buy if total_volume_buy > 0 else 0
+    return bid_vwap, sell_vwap
+
+
+def calculate_rsi(prices: list):
+    gains, losses = 0, 0
+    for i in range(1, len(prices)):
+        diff = prices[i] - prices[i - 1]
+        if diff > 0:
+            gains += diff
+        else:
+            losses -= diff  # diff is negative
+
+    avg_gain = gains / 14
+    avg_loss = losses / 14
+    if avg_loss == 0:
+        return 100  # Avoid division by zero
+    rs = avg_gain / avg_loss
+    rsi = 100 - (100 / (1 + rs))
+    return rsi
+
+
+def place_order(orders: List[Order], product: str, order_depth: OrderDepth, volume: int):
+    if volume > 0:  # Buying
+        for price, available_volume in sorted(order_depth.sell_orders.items(), key=lambda x: x[0]):
+            order_volume = min(volume, available_volume)
+            if order_volume <= 0:
+                break
+            orders.append(Order(product, price, order_volume))
+            volume -= order_volume
+    elif volume < 0:  # Selling
+        for price, available_volume in sorted(order_depth.buy_orders.items(), key=lambda x: -x[0]):
+            order_volume = min(-volume, available_volume)
+            if order_volume <= 0:
+                break
+            orders.append(Order(product, price, -order_volume))
+            volume += order_volume
+
+
+class Trader:
+    def __init__(self):
+        self.trade_z = ["SQUID_INK"]
+        self.max_position = {
+            "KELP": 50,
+            "RAINFOREST_RESIN": 50,
+            "SQUID_INK": 50,
+            "CROISSANTS": 250,
+            "JAMS": 350,
+            "DJEMBES": 60,
+            "PICNIC_BASKET1": 60,
+            "PICNIC_BASKET2": 100
+        }
+        self.window_size: Dict[str, int] = {}
+        self.z_thresholds = {
+            "KELP": 1,
+            "RAINFOREST_RESIN": 1,
+            "SQUID_INK": 2,
+        }
+        self.z_volume_factor = {
+            "KELP": 1,
+            "SQUID_INK": 1,
+        }
+        self.risk_alpha = {}
+
+    def run(self, state: TradingState) -> Dict[str, List[Order]]:
+        result = {}
+        if not state.traderData:
+            traderData = {}
+        else:
+            traderData = jsonpickle.decode(state.traderData)
+
+        # Iterate over all the keys (the available products) contained in the order dephts
+        for product in state.order_depths.keys():
+            if product in self.trade_z:
+                self.trade_z_score(result, state, traderData, product)
+            # self.trade_z_score(result, state, traderData, product)
+            # if product == "RAINFOREST_RESIN":
+            #     self.trade_rr(result, state, traderData)
+            # elif product == "PICNIC_BASKET2" or product == "KELP":
+            #     continue
+            # else:
+            # if product == "SQUID_INK":
+            #     self.trade_z_score(result, state, traderData, product)
+
+        conversions = 0
+
+        # Return the dict of orders
+        # These possibly contain buy or sell orders
+        # Depending on the logic above
+        traderData = jsonpickle.encode(traderData)
+        return result, conversions, traderData
+
+    def trade_rr(self, result: Dict, state: TradingState, traderData: Dict):
+        product = "RAINFOREST_RESIN"
+        # Retrieve the Order Depth containing all the market BUY and SELL orders
+        order_depth: OrderDepth = state.order_depths[product]
+        max_position = self.max_position[product]
+
+        # Get all the buy/sell prices and the volumes
+        # position_detailed = traderData.get("position_" + product, [])
+        # print("position_detailed", position_detailed)
+        # # Fetch new trades executed since last update
+        # new_trades: List[List[int]] = get_accepted_trades(state.timestamp, state.own_trades.get(product, []))
+        # print("new_trades", new_trades)
+        # for t in new_trades:
+        #     add_order_sorted(position_detailed, t[0], t[1])
+        # traderData["position_" + product] = position_detailed
+        # print("position_detailed", position_detailed)
+
+        # Initialize the list of Orders to be sent as an empty list
+        orders: list[Order] = []
+
+        # Note that this value of 1 is just a dummy value, you should likely change it!
+        acceptable_price = 10_000
+
+        # current_price = get_weighted_mid_price(order_depth)
+        position = state.position.get(product, 0)
+
+        # If-statement checks if there are any SELL orders in the market
+        if len(order_depth.sell_orders) > 0:
+            order_depth.sell_orders = dict(sorted(order_depth.sell_orders.items(), key=lambda x: x[0]))
+            for sell_price, sell_volume in order_depth.sell_orders.items():
+                spread = min(acceptable_price - sell_price, 4)  # If spread is positive, we buy
+                if spread <= 0:
+                    break
+                p = 1 - (4 - spread) / 1000  # Adjust the probability based on spread
+                if random.random() < p:  # Buy with a certain probability
+                    print("BUY", str(-sell_volume) + "x", sell_price)
+                    max_buy = max_position - position
+                    if max_buy < 0:
+                        max_buy = 0
+                    order_volume = min(-sell_volume, max_buy)
+                    if order_volume == 0:
+                        break
+                    assert order_volume > 0, "Order volume should be positive"
+                    position += order_volume
+                    orders.append(Order(product, sell_price, order_volume))
+
+        if len(order_depth.buy_orders) != 0:
+            order_depth.buy_orders = dict(sorted(order_depth.buy_orders.items(), key=lambda x: -x[0]))
+            for buy_price, buy_volume in order_depth.buy_orders.items():
+                spread = min(buy_price - acceptable_price, 4)  # If spread is positive, we sell
+                if spread <= 0:
+                    break
+                p = 1 - (4 - spread) / 10000  # Adjust the probability based on spread
+                if random.random() < p:  # Buy with a certain probability
+                    print("SELL", str(-buy_volume) + "x", buy_price)
+                    max_sell = max_position + position
+                    if max_sell < 0:
+                        max_sell = 0
+                    order_volume = min(buy_volume, max_sell)
+                    if order_volume == 0:
+                        break
+                    assert order_volume > 0, "Order volume should be positive"
+                    position -= order_volume
+                    orders.append(Order(product, buy_price, -order_volume))
+
+        # Add all the above the orders to the result dict
+        result[product] = orders
+
+    def trade_z_score(self, result: Dict, state: TradingState, traderData: Dict, product: str):
+        # z-threshold for given commodities
+        z_threshold = self.z_thresholds.get(product, 1)
+        volume_factor = self.z_volume_factor.get(product, 1)
+        risk_alpha = self.risk_alpha.get(product, 0.5)
+        window_size = self.window_size.get(product, 20)
+
+        order_depth: OrderDepth = state.order_depths[product]
+        max_position = self.max_position[product]
+
+        # Retrieve previous mid-price, bid, and ask price history and add the current prices
+        prev_prices = traderData.get("mid_price_history_" + product, [])
+        prev_bid_prices = traderData.get("bid_price_history_" + product, [])
+        prev_ask_prices = traderData.get("ask_price_history_" + product, [])
+        bid_vwap, ask_vwap = get_vwap(order_depth)
+        mid_price = int((bid_vwap + ask_vwap) / 2)
+        # print(order_depth)
+        # print("bid_vwap", bid_vwap, "ask_vwap", ask_vwap)
+        prev_bid_prices.append(bid_vwap)
+        prev_ask_prices.append(ask_vwap)
+        prev_prices.append(mid_price)
+        # print("prev_prices", prev_prices)
+
+        # Keep only the last N prices defined by window_size
+        if len(prev_bid_prices) > window_size:
+            prev_bid_prices = prev_bid_prices[-window_size:]
+        if len(prev_ask_prices) > window_size:
+            prev_ask_prices = prev_ask_prices[-window_size:]
+        if len(prev_prices) > window_size:
+            prev_prices = prev_prices[-window_size:]
+        traderData["bid_price_history_" + product] = prev_bid_prices
+        traderData["ask_price_history_" + product] = prev_ask_prices
+        traderData["mid_price_history_" + product] = prev_prices
+
+        # Get all the buy/sell prices and the volumes
+        position_detailed = traderData.get("position_" + product, [])
+        # Fetch new trades executed since last update
+        new_trades: List[Tuple[int, int]] = get_accepted_trades(state.timestamp, state.own_trades.get(product, []))
+        add_orders_sorted(position_detailed, new_trades)
+        traderData["position_" + product] = position_detailed
+        # print(position_detailed)
+
+        orders: list[Order] = []
+
+        if len(prev_bid_prices) >= window_size:
+            assert len(prev_prices) == window_size
+            spread_price = ask_vwap - bid_vwap
+            bid_moving_average = sum(prev_bid_prices) / window_size
+            ask_moving_average = sum(prev_ask_prices) / window_size
+            moving_avg = sum(prev_prices) / window_size
+            std_dev = np.std(prev_prices)
+            bid_std = np.std(prev_bid_prices)
+            ask_std = np.std(prev_ask_prices)
+
+            # Only calculate the z score if std_dev is non-zero
+            if std_dev != 0:
+                z_score = (mid_price - moving_avg) / std_dev
+                # print("z_score", z_score)
+                # bid_z_score = (bid_vwap - bid_moving_average) / bid_std  # Lower (technically)
+                # ask_z_score = (ask_vwap - ask_moving_average) / ask_std  # Higher
+
+                # Sell if the z score is above the threshold (price too high, so expect a reversion downwards)
+                if z_score > z_threshold:
+                    trade_volume = int(volume_factor * abs(z_score))
+                    # Cap the volume based on the current position and max position
+                    # max position is positive and position is also positive if long else negative
+                    # max_position = 50 and position = 20, then we can sell 70
+                    max_sell_allowed = max_position + state.position.get(product, 0)
+                    # print("max_sell_allowed", max_sell_allowed)
+                    # Get the volume of orders that are profitable to sell and adjust the trade volume
+                    profitable_sell = get_profitable_volume(position_detailed, bid_vwap, selling=True)
+                    # print("profitable_sell", profitable_sell, "bid_vwap", bid_vwap)
+                    if trade_volume > profitable_sell:
+                        trade_volume = int((1 - risk_alpha) * profitable_sell + risk_alpha * trade_volume)
+
+                    trade_volume = min(max_sell_allowed, trade_volume)
+                    if trade_volume > 0:
+                        # A negative volume in the order implies a sell order
+                        # orders.append(Order(product, best_bid, -trade_volume))
+                        place_order(orders, product, order_depth, -trade_volume)
+
+                # Buy if the z score is below the negative threshold (price too low, expect a reversion upwards)
+                elif z_score < -z_threshold:
+                    trade_volume = int(volume_factor * abs(z_score))
+                    # Cap the volume based on the current position and max position
+                    max_buy_allowed = max_position - state.position.get(product, 0)
+                    # assert max_buy_allowed > 0
+                    profitable_buy = get_profitable_volume(position_detailed, ask_vwap, selling=False)
+                    if trade_volume > profitable_buy:
+                        trade_volume = int((1 - risk_alpha) * profitable_buy + risk_alpha * trade_volume)
+
+                    trade_volume = min(max_buy_allowed, trade_volume)
+                    if trade_volume > 0:
+                        # orders.append(Order(product, best_ask, trade_volume))
+                        place_order(orders, product, order_depth, trade_volume)
+        # Append the orders for the product to the result dict
+        result[product] = orders
+
+    def trade_options(self, result: Dict, state: TradingState, traderData: Dict, product: str):
+        pass
+
+
+def binary_search_left(lst: List[int], target: int) -> int:
+    """
+    A custom binary search to find the leftmost index to insert target into lst,
+    so that lst remains sorted in ascending order.
+    """
+    lo, hi = 0, len(lst)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if lst[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def add_orders_sorted(sorted_orders: List[List[int]], new_orders: List[Tuple[int, int]]) -> List[List[int]]:
+    """
+    Adds a batch of (price, volume) orders from new_orders to sorted_orders efficiently.
+
+    The function assumes that sorted_orders is maintained either as long orders or short orders:
+      - For long orders (is_short==False): orders are sorted in ascending order of price.
+      - For short orders (is_short==True): orders are sorted in descending order of price.
+
+    The logic applies:
+      * When adding a negative volume (sell order):
+            - If sorted_orders represents a short position (is_short True),
+              then the new order is inserted by price (descending) using bisect.
+            - Otherwise (long orders), the new sell order is used to reduce volumes
+              starting from the lowest price orders (i.e. first element in ascending order).
+      * When adding a positive volume (buy order):
+            - If sorted_orders represents a short position, the buy order is used to
+              cover the short orders starting from the highest-price orders (first element).
+            - Otherwise, the new order is inserted (via bisect) in ascending order by price.
+
+    Parameters:
+        sorted_orders: List of current orders as mutable [price, volume] pairs.
+        new_orders: List of new orders (price, volume) pairs to incorporate.
+
+    Returns:
+        The updated sorted_orders list.
+    """
+    # Determine order type from the current sorted orders.
+    is_short = bool(sorted_orders) and (sorted_orders[0][1] < 0)
+
+    for price, volume in new_orders:
+        # Process sell orders (volume negative)
+        if volume < 0:
+            if is_short:
+                # In short mode, orders are sorted descending by price.
+                # Use binary search with a transformed key (negated price) for efficient insertion.
+                # Build a list of keys on the fly.
+                keys = [-order[0] for order in sorted_orders]
+                index = binary_search_left(keys, -price)
+                sorted_orders.insert(index, [price, volume])
+            else:
+                # For long orders, a sell order reduces volume from the smallest price order,
+                # which is at index 0 since orders are in ascending order.
+                while sorted_orders and volume < 0:
+                    current_volume = sorted_orders[0][1]
+                    # If the order at index 0 has enough volume to absorb the sell.
+                    if current_volume + volume > 0:
+                        sorted_orders[0][1] += volume  # volume is negative, so this subtraction reduces quantity.
+                        volume = 0
+                    else:
+                        volume += current_volume
+                        # Remove the fully matched order.
+                        sorted_orders.pop(0)
+                # If some sell volume still remains unmatched, append it.
+                if volume < 0:
+                    sorted_orders.append([price, volume])
+        # Process buy orders (volume positive)
+        else:
+            if is_short:
+                # In short mode, a buy order (covering shorts) removes volume starting from the first element.
+                # Because sorted_orders are ordered descending by price, the first element represents the highest-priced short.
+                while sorted_orders and volume > 0:
+                    current_volume = sorted_orders[0][1]
+                    # current_volume is negative. If the buy volume is not enough to fully cover,
+                    # add it to the existing order.
+                    if current_volume + volume < 0:
+                        sorted_orders[0][1] += volume
+                        volume = 0
+                    else:
+                        # The buy order fully covers the current short order.
+                        volume -= -sorted_orders[0][1]  # subtract the absolute short volume.
+                        sorted_orders.pop(0)
+                # Append any remaining buy volume if not matched.
+                if volume > 0:
+                    sorted_orders.append([price, volume])
+            else:
+                # For long orders, insert the buy order in ascending order by price using binary search.
+                keys = [order[0] for order in sorted_orders]
+                index = binary_search_left(keys, price)
+                sorted_orders.insert(index, [price, volume])
+    return sorted_orders
+
+
+def get_profitable_volume(sorted_orders: List[List[int]], price: int, selling: bool = True):
+    if not sorted_orders:
+        return 10_000
+    # This function returns the total volume of orders below a certain price if selling and above when buying
+    total_volume = 0
+    for order_price, order_volume in sorted_orders:
+        if selling and order_price <= price:
+            total_volume += order_volume
+        elif not selling and order_price >= price:
+            total_volume += order_volume
+        else:
+            break
+    return total_volume
+
+
+def get_accepted_trades(timestamp: int, trades: List[Trade]) -> List[Tuple[int, int ]]:
+    accepted_trades: List[Tuple[int, int]] = []
+    for trade in trades:
+        if trade.timestamp == timestamp - 100:
+            price = trade.price
+            vol = trade.quantity
+            if trade.seller:
+                vol = -vol
+            accepted_trades.append((price, vol))
+    return accepted_trades
