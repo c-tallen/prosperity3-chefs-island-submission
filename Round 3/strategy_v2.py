@@ -1,6 +1,7 @@
 from typing import Dict, List, Tuple
 from datamodel import OrderDepth, TradingState, Order, Trade
 import numpy as np
+import math
 import random
 import jsonpickle
 
@@ -71,7 +72,53 @@ def place_order(orders: List[Order], product: str, order_depth: OrderDepth, volu
 
 class Trader:
     def __init__(self):
-        self.trade_z = ["SQUID_INK"]
+        self.trade_z = ["SQUID_INK",
+                        "CROISSANTS",
+                        "JAMS",
+                        "DJEMBES",
+                        "PICNIC_BASKET1",
+                        "PICNIC_BASKET2",
+                        "VOLCANIC_ROCK"]
+        self.risk_alpha = {
+            "CROISSANTS": 1,
+            "JAMS": 1,
+            "DJEMBES": 0.85,
+            "PICNIC1": 0.56,
+            "PICNIC2": 1,
+            "VOLCANIC_ROCK": 0.92,
+        }
+        voucher_ws = 3
+        self.window_size = {
+            "CROISSANTS": 100,
+            "JAMS": 180,
+            "DJEMBES": 100,
+            "PICNIC1": 100,
+            "PICNIC2": 180,
+            "VOLCANIC_ROCK": 45,
+            "VOLCANIC_ROCK_VOUCHER_9500": voucher_ws,
+            "VOLCANIC_ROCK_VOUCHER_9750": voucher_ws,
+            "VOLCANIC_ROCK_VOUCHER_10000": voucher_ws,
+            "VOLCANIC_ROCK_VOUCHER_10250": voucher_ws,
+            "VOLCANIC_ROCK_VOUCHER_10500": voucher_ws
+        }
+
+        self.z_thresholds = {
+            "CROISSANTS": float(1.30),
+            "JAMS": float(1.847),
+            "DJEMBES": float(1.23),
+            "PICNIC1": float(0.88),
+            "PICNIC2": float(1.10),
+            "VOLCANIC_ROCK": float(1.05),
+        }
+
+        self.z_volume_factor = {
+            "CROISSANTS": float(1.10414),
+            "JAMS": float(1.185025),
+            "DJEMBES": float(0.9054),
+            "PICNIC1": float(0.9581),
+            "PICNIC2": float(1.853),
+            "VOLCANIC_ROCK": float(1.8344),
+        }
         self.max_position = {
             "KELP": 50,
             "RAINFOREST_RESIN": 50,
@@ -80,19 +127,50 @@ class Trader:
             "JAMS": 350,
             "DJEMBES": 60,
             "PICNIC_BASKET1": 60,
-            "PICNIC_BASKET2": 100
+            "PICNIC_BASKET2": 100,
+            "VOLCANIC_ROCK": 400,
+            "VOLCANIC_ROCK_VOUCHER_9500": 200,
+            "VOLCANIC_ROCK_VOUCHER_9750": 200,
+            "VOLCANIC_ROCK_VOUCHER_10000": 200,
+            "VOLCANIC_ROCK_VOUCHER_10250": 200,
+            "VOLCANIC_ROCK_VOUCHER_10500": 200,
         }
-        self.window_size: Dict[str, int] = {}
-        self.z_thresholds = {
-            "KELP": 1,
-            "RAINFOREST_RESIN": 1,
-            "SQUID_INK": 2,
+        self.vouchers_strike_prices = {
+            "VOLCANIC_ROCK_VOUCHER_9500": 9500,
+            "VOLCANIC_ROCK_VOUCHER_9750": 9750,
+            "VOLCANIC_ROCK_VOUCHER_10000": 10000,
+            "VOLCANIC_ROCK_VOUCHER_10250": 10250,
+            "VOLCANIC_ROCK_VOUCHER_10500": 10500
         }
-        self.z_volume_factor = {
-            "KELP": 1,
-            "SQUID_INK": 1,
+        self.vouchers_strike_prices = {
+            "VOLCANIC_ROCK_VOUCHER_9500": 9500,
+            "VOLCANIC_ROCK_VOUCHER_9750": 9750,
+            "VOLCANIC_ROCK_VOUCHER_10000": 10000,
+            "VOLCANIC_ROCK_VOUCHER_10250": 10250,
+            "VOLCANIC_ROCK_VOUCHER_10500": 10500
         }
-        self.risk_alpha = {}
+        self.base_volume = {
+            "VOLCANIC_ROCK_VOUCHER_9500": np.float64(20.0),
+            "VOLCANIC_ROCK_VOUCHER_9750": np.float64(20.0),
+            "VOLCANIC_ROCK_VOUCHER_10000": np.float64(20.0),
+            "VOLCANIC_ROCK_VOUCHER_10250": np.float64(5.0),
+            "VOLCANIC_ROCK_VOUCHER_10500": np.float64(15.0),
+        }
+        self.threshold_iv_diff = {
+            "VOLCANIC_ROCK_VOUCHER_9500": np.float64(0.001025408767243143),
+            "VOLCANIC_ROCK_VOUCHER_9750": np.float64(0.000187687608594506),
+            "VOLCANIC_ROCK_VOUCHER_10000": np.float64(0.001228180940748840),
+            "VOLCANIC_ROCK_VOUCHER_10250": np.float64(0.001608008562835004),
+            "VOLCANIC_ROCK_VOUCHER_10500": np.float64(0.000732498979012797),
+        }
+        self.risk_aversion = {
+            "VOLCANIC_ROCK_VOUCHER_9500": np.float64(1.6663591032497977),
+            "VOLCANIC_ROCK_VOUCHER_9750": np.float64(1.4109533935939587),
+            "VOLCANIC_ROCK_VOUCHER_10000": np.float64(0.6006972451792825),
+            "VOLCANIC_ROCK_VOUCHER_10250": np.float64(1.6184327689719056),
+            "VOLCANIC_ROCK_VOUCHER_10500": np.float64(1.747609585997943),
+        }
+        self.tte = 5
 
     def run(self, state: TradingState) -> Dict[str, List[Order]]:
         result = {}
@@ -101,24 +179,33 @@ class Trader:
         else:
             traderData = jsonpickle.decode(state.traderData)
 
+        print(self.get_time_to_expiry(state))
+
         # Iterate over all the keys (the available products) contained in the order dephts
         for product in state.order_depths.keys():
-            if product in self.trade_z:
+            if product in self.vouchers_strike_prices.keys():
+                self.calculate_iv(state, traderData, product)
+            elif product in self.trade_z:
                 self.trade_z_score(result, state, traderData, product)
-            # self.trade_z_score(result, state, traderData, product)
-            # if product == "RAINFOREST_RESIN":
-            #     self.trade_rr(result, state, traderData)
-            # elif product == "PICNIC_BASKET2" or product == "KELP":
-            #     continue
-            # else:
-            # if product == "SQUID_INK":
-            #     self.trade_z_score(result, state, traderData, product)
-
+            elif product == "RAINFOREST_RESIN":
+                self.trade_rr(result, state, traderData)
+            # elif product == "VOLCANIC_ROCK":
+            #     bid_vwap, ask_vwap = get_vwap(state.order_depths[product])
+            #     mid_price = int((bid_vwap + ask_vwap) / 2)
+            #     traderData["mid_price_history_" + product] = [mid_price]
+        # print("TRADER DATA:", traderData)
+        for key, value in traderData.items():
+            # Check if the length of the value is greater than 100
+            if isinstance(value, list) and len(value) > 200:
+                # If so, truncate it to the last 100 elements
+                value = value[-200:]
+        self.trade_options(result, state, traderData)
         conversions = 0
 
         # Return the dict of orders
         # These possibly contain buy or sell orders
         # Depending on the logic above
+        # print("TRADER DATA:", traderData)
         traderData = jsonpickle.encode(traderData)
         return result, conversions, traderData
 
@@ -202,26 +289,26 @@ class Trader:
 
         # Retrieve previous mid-price, bid, and ask price history and add the current prices
         prev_prices = traderData.get("mid_price_history_" + product, [])
-        prev_bid_prices = traderData.get("bid_price_history_" + product, [])
-        prev_ask_prices = traderData.get("ask_price_history_" + product, [])
+        # prev_bid_prices = traderData.get("bid_price_history_" + product, [])
+        # prev_ask_prices = traderData.get("ask_price_history_" + product, [])
         bid_vwap, ask_vwap = get_vwap(order_depth)
         mid_price = int((bid_vwap + ask_vwap) / 2)
         # print(order_depth)
         # print("bid_vwap", bid_vwap, "ask_vwap", ask_vwap)
-        prev_bid_prices.append(bid_vwap)
-        prev_ask_prices.append(ask_vwap)
+        # prev_bid_prices.append(bid_vwap)
+        # prev_ask_prices.append(ask_vwap)
         prev_prices.append(mid_price)
         # print("prev_prices", prev_prices)
 
         # Keep only the last N prices defined by window_size
-        if len(prev_bid_prices) > window_size:
-            prev_bid_prices = prev_bid_prices[-window_size:]
-        if len(prev_ask_prices) > window_size:
-            prev_ask_prices = prev_ask_prices[-window_size:]
+        # if len(prev_bid_prices) > window_size:
+        #     prev_bid_prices = prev_bid_prices[-window_size:]
+        # if len(prev_ask_prices) > window_size:
+        #     prev_ask_prices = prev_ask_prices[-window_size:]
         if len(prev_prices) > window_size:
             prev_prices = prev_prices[-window_size:]
-        traderData["bid_price_history_" + product] = prev_bid_prices
-        traderData["ask_price_history_" + product] = prev_ask_prices
+        # traderData["bid_price_history_" + product] = prev_bid_prices
+        # traderData["ask_price_history_" + product] = prev_ask_prices
         traderData["mid_price_history_" + product] = prev_prices
 
         # Get all the buy/sell prices and the volumes
@@ -234,15 +321,15 @@ class Trader:
 
         orders: list[Order] = []
 
-        if len(prev_bid_prices) >= window_size:
+        if len(prev_prices) >= window_size:
             assert len(prev_prices) == window_size
             spread_price = ask_vwap - bid_vwap
-            bid_moving_average = sum(prev_bid_prices) / window_size
-            ask_moving_average = sum(prev_ask_prices) / window_size
+            # bid_moving_average = sum(prev_bid_prices) / window_size
+            # ask_moving_average = sum(prev_ask_prices) / window_size
             moving_avg = sum(prev_prices) / window_size
             std_dev = np.std(prev_prices)
-            bid_std = np.std(prev_bid_prices)
-            ask_std = np.std(prev_ask_prices)
+            # bid_std = np.std(prev_bid_prices)
+            # ask_std = np.std(prev_ask_prices)
 
             # Only calculate the z score if std_dev is non-zero
             if std_dev != 0:
@@ -288,15 +375,112 @@ class Trader:
         # Append the orders for the product to the result dict
         result[product] = orders
 
-    def trade_options(self, result: Dict, state: TradingState, traderData: Dict, product: str):
-        pass
+    def calculate_iv(self, state: TradingState, traderData: Dict, product: str):
+        window_size = self.window_size.get(product, 1)
+        strike_price = self.vouchers_strike_prices.get(product, 0)
+        underlying_product_prices = traderData.get("mid_price_history_" + "VOLCANIC_ROCK", [])
+        if underlying_product_prices:
+            spot_price = int(underlying_product_prices[-1])
+        else:
+            return
+
+        # Retrieve the Order Depth containing all the market BUY and SELL orders
+        order_depth: OrderDepth = state.order_depths[product]
+        bid_vwap, sell_vwap = get_vwap(order_depth)
+        mid_price = (bid_vwap + sell_vwap) / 2
+
+        # Compute the current IV and moneyness
+        # m_t = log(K / St) / sqrt(TTE)
+        # v_t = BlackScholes ImpliedVol(St, Vt, K, TTE)
+        m = np.log(strike_price / spot_price) / np.sqrt(self.get_time_to_expiry(state))
+        v = implied_volatility_call(spot_price, strike_price, self.get_time_to_expiry(state), 0, mid_price)
+        vtmt = traderData.get("v_t_m_t", {})
+        if product not in vtmt:
+            vtmt[product] = []
+        vtmt[product].append((v, m, mid_price))
+        if len(vtmt[product]) > window_size:
+            vtmt[product] = vtmt[product][-window_size:]
+        traderData["v_t_m_t"] = vtmt
+
+    def trade_options(self, result, state, traderData):
+        underlying_product_prices = traderData.get("mid_price_history_" + "VOLCANIC_ROCK", [])
+        if underlying_product_prices:
+            current_asset_price = underlying_product_prices[-1]
+        else:
+            return
+        # Unpack the list of v_t, m_t tuples and fit a parabola
+        data_points = traderData.get("v_t_m_t", {})
+        if not data_points:
+            return
+        vs, ms, _ = zip(*[item for sublist in data_points.values() for item in sublist])
+        assert len(vs) == len(ms), "Mismatch in lengths of vs and ms"
+        assert len(vs) > 2, "Not enough data points to fit a parabola"
+        # print("Length of vs and ms:", len(vs), len(ms))
+
+        # Fit a parabola
+        coeffs = np.polyfit(ms, vs, 2)
+        # base_v = np.polyval(coeffs, 0)
+
+        for key, data_points in data_points.items():
+            data_point = data_points[-1]  # Get the last data point for this product
+            # Key is the product name; get the strike price for this option.
+            strike_price = self.vouchers_strike_prices[key]
+
+            # Unpack the data point, which contains (current IV, current moneyness, current option price).
+            current_iv = data_point[0]
+            current_m = data_point[1]
+            current_option_price = data_point[2]
+
+            # Compute the theoretical implied volatility for this moneyness from your fitted parabola.
+            theoretical_v = np.polyval(coeffs, current_m)
+
+            # Parameters to compute the ideal trade volume based on the signal strength.
+            base_volume = self.base_volume.get(key, 1)
+            max_volume = 100  # A hard cap on volume per order.
+            threshold_iv_diff = self.threshold_iv_diff.get(key, 0.05)  # Minimum IV difference considered significant.
+            risk_aversion_factor = self.risk_aversion.get(key, 1)
+            orders: List[Order] = []
+            # Only take action if there is a significant deviation (here, 0.05 is our threshold).
+            if abs(current_iv - theoretical_v) > threshold_iv_diff:
+
+                price_black_scholes = black_scholes_call_price(current_asset_price, strike_price,
+                                                               self.get_time_to_expiry(state), 0, theoretical_v)
+
+                # Calculate the difference in IV (edge) for scaling purposes.
+                iv_diff = theoretical_v - current_iv  # positive if option is underpriced, negative if overpriced
+
+                full_capacity = self.max_position[key]
+                # available_contracts: current remaining capacity to trade
+                if iv_diff > 0:
+                    # We buy
+                    available_contracts = full_capacity - state.position.get(key, 0)
+                else:
+                    available_contracts = full_capacity + state.position.get(key, 0)
+
+                volume_multiplier = abs(iv_diff) / threshold_iv_diff
+                ideal_volume = base_volume * risk_aversion_factor * volume_multiplier
+                ideal_volume = min(max_volume, ideal_volume)
+                trade_volume = int(max(1, round(ideal_volume * (available_contracts / full_capacity))))
+
+                if current_option_price > price_black_scholes:
+                    # The option is overpriced, sell the option
+                    place_order(orders, key, state.order_depths[key], -trade_volume)
+                else:
+                    # The option is underpriced, buy the option.
+                    place_order(orders, key, state.order_depths[key], trade_volume)
+
+            result[key] = orders
+
+    def get_time_to_expiry(self, state:TradingState):
+        # Calculate the time to expiration in years
+        whole_day = 1_000_000  # Amount of ticks per day
+        tte_ticks = whole_day * self.tte
+        tte_ticks_left = tte_ticks - state.timestamp
+        # Convert ticks to years
+        return (tte_ticks_left / whole_day) / 365.0
 
 
 def binary_search_left(lst: List[int], target: int) -> int:
-    """
-    A custom binary search to find the leftmost index to insert target into lst,
-    so that lst remains sorted in ascending order.
-    """
     lo, hi = 0, len(lst)
     while lo < hi:
         mid = (lo + hi) // 2
@@ -404,7 +588,7 @@ def get_profitable_volume(sorted_orders: List[List[int]], price: int, selling: b
     return total_volume
 
 
-def get_accepted_trades(timestamp: int, trades: List[Trade]) -> List[Tuple[int, int ]]:
+def get_accepted_trades(timestamp: int, trades: List[Trade]) -> List[Tuple[int, int]]:
     accepted_trades: List[Tuple[int, int]] = []
     for trade in trades:
         if trade.timestamp == timestamp - 100:
@@ -414,3 +598,71 @@ def get_accepted_trades(timestamp: int, trades: List[Trade]) -> List[Tuple[int, 
                 vol = -vol
             accepted_trades.append((price, vol))
     return accepted_trades
+
+def norm_pdf(x):
+    return 1.0 / np.sqrt(2 * np.pi) * np.exp(-0.5 * x ** 2)
+
+
+def norm_cdf(x):
+    return 0.5 * (1 + math.erf(x / np.sqrt(2)))
+
+
+def black_scholes_call_price(spot_price, strike_price, tte, rr, sigma):
+    """
+    Parameters:
+      spot_price     : Current asset price
+      strike_price     : Option strike price
+      tte     : Time to expiration
+      rr     : Risk-free interest rate (annualized)
+      sigma : Volatility of the underlying asset (annualized)
+    """
+    sigma = min(sigma, 100.0)
+    d1 = (np.log(spot_price / strike_price) + (rr + 0.5 * sigma ** 2) * tte) / (sigma * np.sqrt(tte))
+    d2 = d1 - sigma * np.sqrt(tte)
+    if rr == 0:
+        return spot_price * norm_cdf(d1) - strike_price * norm_cdf(d2)
+    return spot_price * norm_cdf(d1) - strike_price * np.exp(-rr * tte) * norm_cdf(d2)
+
+
+def vega(spot_price, strike_price, tte, rr, sigma):
+    """
+    Parameters:
+      spot_price     : Current asset price
+      strike_price     : Option strike price
+      tte     : Time to expiration in years
+      rr     : Risk-free interest rate
+      sigma : Volatility of the underlying asset (current guess)
+    """
+    sigma = min(sigma, 100.0)
+    d1 = (np.log(spot_price / strike_price) + (rr + 0.5 * sigma ** 2) * tte) / (sigma * np.sqrt(tte))
+    return spot_price * norm_pdf(d1) * np.sqrt(tte)
+
+
+def implied_volatility_call(spot_price, strike_price, tte, rr, market_price, tol=1e-6, max_iterations=100):
+    """
+    Parameters:
+      spot_price            : Current asset price
+      strike_price            : Option strike price
+      tte            : Time to expiration in years
+      rr            : Risk-free interest rate
+      market_price : Observed market price of the call option
+      tol          : Tolerance for convergence (default: 1e-6)
+      max_iterations: Maximum iterations to attempt (default: 100)
+    """
+    sigma = 0.2  # initial guess (20% volatility)
+    for i in range(max_iterations):
+        price = black_scholes_call_price(spot_price, strike_price, tte, rr, sigma)
+        diff = price - market_price
+
+        if abs(diff) < tol:
+            return sigma
+
+        # Update sigma using Newton-Raphson
+        vega_value = vega(spot_price, strike_price, tte, rr, sigma)
+        if vega_value == 0:
+            vega_value = 1e-6
+        sigma = sigma - diff / vega_value
+        if sigma <= 0:
+            sigma = 0.001
+
+    return sigma

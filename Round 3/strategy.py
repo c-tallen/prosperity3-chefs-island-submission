@@ -71,7 +71,13 @@ def place_order(orders: List[Order], product: str, order_depth: OrderDepth, volu
 
 class Trader:
     def __init__(self):
-        self.trade_z = ["SQUID_INK"]
+        self.trade_z = ["SQUID_INK",
+                        "CROISSANTS",
+                        "JAMS",
+                        "DJEMBES",
+                        "PICNIC_BASKET1",
+                        "PICNIC_BASKET2",
+                        "VOLCANIC_ROCK"]
         self.max_position = {
             "KELP": 50,
             "RAINFOREST_RESIN": 50,
@@ -80,19 +86,43 @@ class Trader:
             "JAMS": 350,
             "DJEMBES": 60,
             "PICNIC_BASKET1": 60,
-            "PICNIC_BASKET2": 100
+            "PICNIC_BASKET2": 100,
+            "VOLCANIC_ROCK": 400,
         }
-        self.window_size: Dict[str, int] = {}
+        self.risk_alpha = {
+            "CROISSANTS": 1,
+            "JAMS": 1,
+            "DJEMBES": 0.85,
+            "PICNIC1": 0.56,
+            "PICNIC2": 1,
+            "VOLCANIC_ROCK": 0.92,
+        }
+        self.window_size = {
+            "CROISSANTS": 200,
+            "JAMS": 180,
+            "DJEMBES": 100,
+            "PICNIC1": 100,
+            "PICNIC2": 180,
+            "VOLCANIC_ROCK": 45,
+        }
+
         self.z_thresholds = {
-            "KELP": 1,
-            "RAINFOREST_RESIN": 1,
-            "SQUID_INK": 2,
+            "CROISSANTS": float(1.30),
+            "JAMS": float(1.847),
+            "DJEMBES": float(1.23),
+            "PICNIC1": float(0.88),
+            "PICNIC2": float(1.10),
+            "VOLCANIC_ROCK": float(1.05),
         }
+
         self.z_volume_factor = {
-            "KELP": 1,
-            "SQUID_INK": 1,
+            "CROISSANTS": float(1.10414),
+            "JAMS": float(1.185025),
+            "DJEMBES": float(0.9054),
+            "PICNIC1": float(0.9581),
+            "PICNIC2": float(1.853),
+            "VOLCANIC_ROCK": float(1.8344),
         }
-        self.risk_alpha = {}
 
     def run(self, state: TradingState) -> Dict[str, List[Order]]:
         result = {}
@@ -202,26 +232,26 @@ class Trader:
 
         # Retrieve previous mid-price, bid, and ask price history and add the current prices
         prev_prices = traderData.get("mid_price_history_" + product, [])
-        prev_bid_prices = traderData.get("bid_price_history_" + product, [])
-        prev_ask_prices = traderData.get("ask_price_history_" + product, [])
+        # prev_bid_prices = traderData.get("bid_price_history_" + product, [])
+        # prev_ask_prices = traderData.get("ask_price_history_" + product, [])
         bid_vwap, ask_vwap = get_vwap(order_depth)
         mid_price = int((bid_vwap + ask_vwap) / 2)
         # print(order_depth)
         # print("bid_vwap", bid_vwap, "ask_vwap", ask_vwap)
-        prev_bid_prices.append(bid_vwap)
-        prev_ask_prices.append(ask_vwap)
+        # prev_bid_prices.append(bid_vwap)
+        # prev_ask_prices.append(ask_vwap)
         prev_prices.append(mid_price)
         # print("prev_prices", prev_prices)
 
         # Keep only the last N prices defined by window_size
-        if len(prev_bid_prices) > window_size:
-            prev_bid_prices = prev_bid_prices[-window_size:]
-        if len(prev_ask_prices) > window_size:
-            prev_ask_prices = prev_ask_prices[-window_size:]
+        # if len(prev_bid_prices) > window_size:
+        #     prev_bid_prices = prev_bid_prices[-window_size:]
+        # if len(prev_ask_prices) > window_size:
+        #     prev_ask_prices = prev_ask_prices[-window_size:]
         if len(prev_prices) > window_size:
             prev_prices = prev_prices[-window_size:]
-        traderData["bid_price_history_" + product] = prev_bid_prices
-        traderData["ask_price_history_" + product] = prev_ask_prices
+        # traderData["bid_price_history_" + product] = prev_bid_prices
+        # traderData["ask_price_history_" + product] = prev_ask_prices
         traderData["mid_price_history_" + product] = prev_prices
 
         # Get all the buy/sell prices and the volumes
@@ -234,15 +264,15 @@ class Trader:
 
         orders: list[Order] = []
 
-        if len(prev_bid_prices) >= window_size:
+        if len(prev_prices) >= window_size:
             assert len(prev_prices) == window_size
             spread_price = ask_vwap - bid_vwap
-            bid_moving_average = sum(prev_bid_prices) / window_size
-            ask_moving_average = sum(prev_ask_prices) / window_size
+            # bid_moving_average = sum(prev_bid_prices) / window_size
+            # ask_moving_average = sum(prev_ask_prices) / window_size
             moving_avg = sum(prev_prices) / window_size
             std_dev = np.std(prev_prices)
-            bid_std = np.std(prev_bid_prices)
-            ask_std = np.std(prev_ask_prices)
+            # bid_std = np.std(prev_bid_prices)
+            # ask_std = np.std(prev_ask_prices)
 
             # Only calculate the z score if std_dev is non-zero
             if std_dev != 0:

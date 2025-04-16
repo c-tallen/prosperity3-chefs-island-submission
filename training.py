@@ -23,18 +23,28 @@ from prosperity3bt.models import TradeMatchingMode, BacktestResult
     # original_timestamps: Annotated[bool, Option("--original-timestamps", help="Preserve original timestamps in output log rather than making them increase across days.")] = False,
     # version: Annotated[bool, Option("--version", "-v", help="Show the program's version number and exit.", is_eager=True, callback=version_callback)] = False,
 
+
+
+
 def main():
     products = [
-        "KELP",
-        "RAINFOREST_RESIN",
-        # "SQUID_INK",
-        "CROISSANTS",
-        "JAMS",
-        "DJEMBES",
-        "PICNIC_BASKET1",
-        "PICNIC_BASKET2"
+        # "KELP",
+        # "RAINFOREST_RESIN",
+        # # "SQUID_INK",
+        # "CROISSANTS",
+        # "JAMS",
+        # "DJEMBES",
+        # "PICNIC_BASKET1",
+        # "PICNIC_BASKET2",
+        # "VOLCANIC_ROCK",
+        "VOLCANIC_ROCK_VOUCHER_9500",
+        "VOLCANIC_ROCK_VOUCHER_9750",
+        "VOLCANIC_ROCK_VOUCHER_10000",
+        "VOLCANIC_ROCK_VOUCHER_10250",
+        "VOLCANIC_ROCK_VOUCHER_10500"
+
     ]
-    algorithm: Path = Path("Round 3/strategy.py")  # Path(Round 2/strategy.py)
+    algorithm: Path = Path("Round 3/strategy_v2.py")  # Path(Round 2/strategy.py)
     try:
         trader_module = parse_algorithm(algorithm)
     except ModuleNotFoundError as e:
@@ -44,16 +54,21 @@ def main():
         print(f"Trader module does not expose a Trader class")
         sys.exit(1)
     # "1-1" is day one round 1 and "1", "2" is day one and two
-    days = ["2"]
+    days = ["3"]
 
+    train_options(days, products, trader_module)
+
+
+def train_z_score(days, products, trader_module):
     # Define the search space.
     space = {
-        'window_size': hp.quniform('window_size', 40, 200, 10),
-        'z_thresholds': hp.uniform('z_thresholds', 0.8, 2.0),
-        'z_volume_factor': hp.uniform('z_volume_factor', 0.5, 2),
+        'window_size': hp.quniform('window_size', 40, 300, 15),
+        'z_thresholds': hp.uniform('z_thresholds', 1, 1.5),
+        'z_volume_factor': hp.uniform('z_volume_factor', 1, 2),
         'risk_alpha': hp.uniform('risk_alpha', 0.0, 1.0),
     }
     for product in products:
+        space['trade_z'] = hp.choice('trade_z', [product])
         print(f"Optimizing for {product}-------------------------------")
         objective: Callable = get_objective(product, trader_module, days)
 
@@ -62,18 +77,55 @@ def main():
             fn=objective,
             space=space,
             algo=tpe.suggest,
-            max_evals=100,
+            max_evals=50,
             trials=trials
         )
 
-        print("Best parameters found:", best)
+        print("Best parameters found for :", product, best)
+        print("----------------------------------------------------")
+
+
+def train_options(days, products, trader_module):
+    # self.base_volume = {}
+    # self.threshold_iv_diff = {}
+    # self.risk_aversion = {}
+    space = {
+        "base_volume": hp.quniform('base_volume', 1, 20, 5),
+        "threshold_iv_diff": hp.uniform('threshold_iv_diff', 0.001, 0.06),
+        "risk_aversion": hp.uniform('risk_aversion', 0.1, 2.0),
+    }
+    for product in products:
+        print(f"Optimizing for {product}-------------------------------")
+        objective: Callable = get_objective_options(product, trader_module, days)
+
+        trials = Trials()
+        best = fmin(
+            fn=objective,
+            space=space,
+            algo=tpe.suggest,
+            max_evals=50,
+            trials=trials
+        )
+
+        print("Best parameters found for :", product, best)
         print("----------------------------------------------------")
 
 
 def get_objective(product: str, trader_module: Any, days: list[str]) -> Callable:
     def objective(theta):
         params = {key: {product: value} for key, value in theta.items()}
-        params["trade_z"] = [product]
+
+        get_trader = get_trader_custom_params(trader_module, params)
+        performance = backtest_strategy(get_trader, days)
+
+        # Since hyperopt minimizes the objective, return negative performance.
+        return -performance
+    return objective
+
+
+def get_objective_options(product: str, trader_module: Any, days: list[str]) -> Callable:
+    def objective(theta):
+        params = {key: {product: value} for key, value in theta.items()}
 
         get_trader = get_trader_custom_params(trader_module, params)
         performance = backtest_strategy(get_trader, days)
@@ -89,7 +141,7 @@ def get_trader_custom_params(trader_module, params: dict[str, Any] = None):
 
         trader = trader_module.Trader()
         for key, value in params.items():
-            if key == "window_size":
+            if key == "window_size" or key == "base_volume":
                 # Convert the value to an integer
                 value = {k: int(v) for k, v in value.items()}
             setattr(trader, key, value)
@@ -97,7 +149,7 @@ def get_trader_custom_params(trader_module, params: dict[str, Any] = None):
     return get_new_trader
 
 
-def backtest_strategy(get_trader: Callable[[], object], days: list[str]) -> int:
+def backtest_strategy(get_trader: Callable[[], object], days: list[str]) -> float | int:
     data = None  # Use the default data directory
 
     file_reader = parse_data(data)
@@ -110,6 +162,8 @@ def backtest_strategy(get_trader: Callable[[], object], days: list[str]) -> int:
         print(f"Backtesting on round {round_num} day {day_num}")
 
         trader = get_trader()
+        trader.tte = 8 - day_num
+        print("Time to expiry:", trader.tte)
 
         result = run_backtest(
             trader,
@@ -124,13 +178,13 @@ def backtest_strategy(get_trader: Callable[[], object], days: list[str]) -> int:
 
         results.append(result)
 
-    if len(parsed_days) > 1:
+    if len(parsed_days) >= 1:
         return print_overall_summary(results)
     else:
         return 0
 
 
-def print_overall_summary(results: list[BacktestResult]) -> int:
+def print_overall_summary(results: list[BacktestResult]) -> float:
     print("Profit summary:")
 
     total_profit = 0
@@ -148,7 +202,7 @@ def print_overall_summary(results: list[BacktestResult]) -> int:
         total_profit += profit
 
     print(f"Total profit: {total_profit:,.0f}")
-    return total_profit
+    return total_profit / len(results)
 
 
 if __name__ == "__main__":
