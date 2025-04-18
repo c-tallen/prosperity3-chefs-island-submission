@@ -35,24 +35,6 @@ def get_vwap(order_depth: OrderDepth):
     return bid_vwap, sell_vwap
 
 
-def calculate_rsi(prices: list):
-    gains, losses = 0, 0
-    for i in range(1, len(prices)):
-        diff = prices[i] - prices[i - 1]
-        if diff > 0:
-            gains += diff
-        else:
-            losses -= diff  # diff is negative
-
-    avg_gain = gains / 14
-    avg_loss = losses / 14
-    if avg_loss == 0:
-        return 100  # Avoid division by zero
-    rs = avg_gain / avg_loss
-    rsi = 100 - (100 / (1 + rs))
-    return rsi
-
-
 def place_order(orders: List[Order], product: str, order_depth: OrderDepth, volume: int):
     if volume > 0:  # Buying
         for price, available_volume in sorted(order_depth.sell_orders.items(), key=lambda x: x[0]):
@@ -78,7 +60,8 @@ class Trader:
                         "DJEMBES",
                         "PICNIC_BASKET1",
                         "PICNIC_BASKET2",
-                        "VOLCANIC_ROCK"]
+                        "VOLCANIC_ROCK",
+                        "MAGNIFICENT_MACARONS"]
         self.risk_alpha = {
             "CROISSANTS": 1,
             "JAMS": 1,
@@ -134,6 +117,7 @@ class Trader:
             "VOLCANIC_ROCK_VOUCHER_10000": 200,
             "VOLCANIC_ROCK_VOUCHER_10250": 200,
             "VOLCANIC_ROCK_VOUCHER_10500": 200,
+            "MAGNIFICENT_MACARONS": 75,
         }
         self.vouchers_strike_prices = {
             "VOLCANIC_ROCK_VOUCHER_9500": 9500,
@@ -431,7 +415,6 @@ class Trader:
             current_m = data_point[1]
             current_option_price = data_point[2]
 
-            # Compute the theoretical implied volatility for this moneyness from your fitted parabola.
             theoretical_v = np.polyval(coeffs, current_m)
 
             # Parameters to compute the ideal trade volume based on the signal strength.

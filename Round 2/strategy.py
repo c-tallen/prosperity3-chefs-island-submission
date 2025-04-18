@@ -15,7 +15,13 @@ def get_mid_price(order_depth: OrderDepth):
 class Trader:
     def __init__(self):
         self.min_spread_resin = 1  # Only trade when spread is wide enough
-        self.trade_z = []
+        self.trade_z = ["SQUID_INK",
+                        "CROISSANTS",
+                        "JAMS",
+                        "DJEMBES",
+                        "PICNIC_BASKET1",
+                        "PICNIC_BASKET2",
+                        "VOLCANIC_ROCK"]
     # ['SQUID_INK',
     #            'CROISSANTS', 'JAMS', 'DJEMBES',
     #            'PICNIC_BASKET1', 'PICNIC_BASKET2', 'VOLCANIC_ROCK']
